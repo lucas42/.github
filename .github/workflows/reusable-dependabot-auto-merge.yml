@@ -100,17 +100,107 @@ jobs:
         with:
           app-id: ${{ secrets.LUCOS_CI_APP_ID }}
           private-key: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
-      - name: Enable auto-merge for Dependabot PRs
+      - name: Merge, or arm auto-merge if checks are still running
         id: arm
+        # Never use `gh pr merge --auto` here: gh may silently merge instead of arming.
         run: |
-          # Skip if the branch moved since the provenance check; the push's own run decides.
-          CURRENT=$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid')
-          if [ "$CURRENT" != "$EVENT_HEAD_SHA" ]; then
-            echo "::warning::Not arming ${PR_URL}: head moved from ${EVENT_HEAD_SHA} to ${CURRENT} since the provenance check"
-            exit 0
-          fi
-          gh pr merge --auto --merge "$PR_URL"
+          set -uo pipefail
+          MAX_ATTEMPTS=5
+          RETRY_DELAY=10
+
+          fail() { echo "::error::Not merging ${PR_URL}: $1"; exit 1; }
+
+          # Prints the required check names as a JSON array. Fails unless both sources give a definite answer.
+          required_checks() {
+            local branch protection rules
+            branch=$(jq -rn --arg b "$BASE_REF" '$b | @uri') || return 1
+            protection=$(gh api "repos/${REPO}/branches/${branch}") || return 1
+            rules=$(gh api --paginate "repos/${REPO}/rules/branches/${branch}?per_page=100") || return 1
+            jq -cen --argjson protection "$protection" --slurpfile rules <(printf '%s' "$rules") '
+              def names: if type == "array" and all(.[]; type == "string") then . else error("unexpected list of required checks") end;
+              ($protection.protection.required_status_checks.contexts | names) as $classic
+              | (if ($rules | length) > 0 and all($rules[]; type == "array") then $rules | add else error("unexpected rules response") end)
+              | [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | map(.context) | names[]]
+              | . + $classic | unique'
+          }
+
+          # Prints the required checks that have not passed, as a JSON array.
+          unpassed_checks() {
+            local results
+            if ! results=$(gh pr checks "$PR_URL" --json name,bucket 2>"$ERR"); then
+              grep -q "no checks reported" "$ERR" || { cat "$ERR" >&2; return 1; }
+              results='[]'
+            fi
+            jq -cen --argjson required "$1" --argjson results "$results" '
+              [$required[] as $name
+                | [$results[] | select(.name == $name) | .bucket] as $buckets
+                | select(($buckets | length) == 0 or any($buckets[]; . != "pass" and . != "skipping"))
+                | $name]'
+          }
+
+          ERR=$(mktemp)
+          for ATTEMPT in $(seq 1 "$MAX_ATTEMPTS"); do
+            [ "$ATTEMPT" -eq 1 ] || sleep "$RETRY_DELAY"
+            echo "Attempt ${ATTEMPT} of ${MAX_ATTEMPTS}"
+
+            PR=$(gh pr view "$PR_URL" --json headRefOid,state) || fail "could not read the PR"
+            CURRENT=$(jq -er '.headRefOid' <<<"$PR") || fail "could not read the PR's head"
+            # Skip if the branch moved since the provenance check; the push's own run decides.
+            if [ "$CURRENT" != "$EVENT_HEAD_SHA" ]; then
+              echo "::warning::Not merging ${PR_URL}: head moved from ${EVENT_HEAD_SHA} to ${CURRENT} since the provenance check"
+              exit 0
+            fi
+            if [ "$(jq -r '.state' <<<"$PR")" = "MERGED" ]; then
+              echo "Already merged; nothing to do."
+              exit 0
+            fi
+
+            REQUIRED=$(required_checks) || fail "could not read which checks ${REPO} requires on ${BASE_REF}"
+            echo "Required checks: ${REQUIRED}"
+
+            if [ "$REQUIRED" != "[]" ]; then
+              STATUS=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus') || fail "could not read the merge state"
+              echo "Merge state: ${STATUS}"
+              case "$STATUS" in
+                CLEAN|UNSTABLE|HAS_HOOKS)
+                  UNPASSED=$(unpassed_checks "$REQUIRED") || fail "could not read the check results"
+                  if [ "$UNPASSED" != "[]" ]; then
+                    echo "Required checks not passed yet: ${UNPASSED}"
+                    continue
+                  fi
+                  ;;
+                "") fail "the merge state is empty" ;;
+                *)
+                  if OUTPUT=$(gh api graphql -f id="$PR_NODE_ID" -f head="$EVENT_HEAD_SHA" -f query='
+                    mutation($id: ID!, $head: GitObjectID!) {
+                      enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: MERGE}) {
+                        pullRequest { number }
+                      }
+                    }' 2>&1); then
+                    echo "Armed auto-merge at ${EVENT_HEAD_SHA}; GitHub will merge once the required checks pass."
+                    exit 0
+                  fi
+                  echo "$OUTPUT"
+                  # The checks finished between reading the state and arming.
+                  [[ "$OUTPUT" == *"is in unstable status"* ]] || fail "arming auto-merge failed"
+                  continue
+                  ;;
+              esac
+            fi
+
+            if OUTPUT=$(gh pr merge --merge --match-head-commit "$EVENT_HEAD_SHA" "$PR_URL" 2>&1); then
+              echo "Merged directly at ${EVENT_HEAD_SHA}."
+              exit 0
+            fi
+            echo "$OUTPUT"
+            # Another PR merged first and moved the base branch.
+            [[ "$OUTPUT" == *"Base branch was modified"* ]] || fail "the merge failed"
+          done
+          fail "gave up after ${MAX_ATTEMPTS} attempts"
         env:
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NODE_ID: ${{ github.event.pull_request.node_id }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
