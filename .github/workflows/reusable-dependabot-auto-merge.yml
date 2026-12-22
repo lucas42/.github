@@ -104,7 +104,8 @@ jobs:
         id: prerelease
         run: |
           set -uo pipefail
-          fail() { echo "::error::Not merging ${PR_URL}: $1"; exit 1; }
+          # Also disarms: an earlier run may have armed auto-merge.
+          fail() { echo "::error::Not merging ${PR_URL}: $1"; gh pr merge --disable-auto "$PR_URL" || true; exit 1; }
 
           FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[]') || fail "could not read the PR's changes"
           EXPECTED=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files') || fail "could not read the PR's file count"

@@ -128,12 +128,12 @@ run_prerelease "a pre-release being replaced: left to merge" "" 0 found=false \
   'FILES={"filename":"Dockerfile","changes":2,"patch":"-FROM python:3.16.0a3\n+FROM python:3.15.3"}'
 run_prerelease "a pre-release in one of several files: closes" "disarm close" 0 found=true COUNT=2 \
   "FILES=$(patch_of Dockerfile '+FROM python:3.15.3') $(patch_of worker/Dockerfile '+FROM python:3.16.0a3')"
-run_prerelease "the changes can't be read: fails"        ""             1 "" FILES='!HTTP 502'
-run_prerelease "the file count can't be read: fails"     ""             1 "" COUNT='!HTTP 502'
-run_prerelease "files missing from the list: fails"      ""             1 "" COUNT=2
-run_prerelease "a Dockerfile with no patch: fails"       ""             1 "" 'FILES={"filename":"Dockerfile","changes":2}'
+run_prerelease "the changes can't be read: fails"        "disarm"             1 "" FILES='!HTTP 502'
+run_prerelease "the file count can't be read: fails"     "disarm"             1 "" COUNT='!HTTP 502'
+run_prerelease "files missing from the list: fails"      "disarm"             1 "" COUNT=2
+run_prerelease "a Dockerfile with no patch: fails"       "disarm"             1 "" 'FILES={"filename":"Dockerfile","changes":2}'
 run_prerelease "a lockfile with no patch: left to merge" ""             0 found=false 'FILES={"filename":"package-lock.json","changes":30000}'
-run_prerelease "closing fails: fails"                    "disarm close" 1 "" CLOSE='!HTTP 502' "FILES=$(patch_of Dockerfile '+FROM python:3.16.0a3')"
+run_prerelease "closing fails: fails"                    "disarm close disarm" 1 "" CLOSE='!HTTP 502' "FILES=$(patch_of Dockerfile '+FROM python:3.16.0a3')"
 run_prerelease "disarming fails: still closes"           "disarm close" 0 found=true DISARM='!not armed' "FILES=$(patch_of Dockerfile '+FROM python:3.16.0a3')"
 
 if grep -v '^ *#' "$WORKFLOW" | grep -q 'pr merge --auto'; then echo "FAIL: the workflow uses gh pr merge --auto"; fail=1; fi
