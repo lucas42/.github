@@ -101,6 +101,10 @@ run_case "code reviewer's approval of an old commit counts"     "merge" 0 REVIEW
 run_case "lucas42's approval of an old commit counts"           "merge" 0 CONFIGY="$SUP" REVIEWS="$(reviews "$(review lucas42 APPROVED old)" "$BOT")"
 run_case "specialist's approval of an old commit doesn't"       "disarm" 0 CONFIGY="$SECURITY" REVIEWS="$(reviews "$(review lucos-security APPROVED old)" "$BOT")"
 
+run_case "lucas42 requesting changes blocks, though not required" "disarm" 0 REVIEWS="$(reviews "$(review lucas42 CHANGES_REQUESTED)" "$BOT")"
+run_case "an unrequired specialist requesting changes blocks"   "disarm" 0 REVIEWS="$(reviews "$(review lucos-security CHANGES_REQUESTED)" "$BOT")"
+run_case "a dismissed change request no longer blocks"          "merge" 0 REVIEWS="$(reviews "$(review lucas42 DISMISSED)" "$BOT")"
+
 # Events
 run_case "changes requested: disarms"                           "disarm" 0 REVIEW_STATE=changes_requested
 run_case "changes requested while configy is down: disarms"     "disarm" 0 REVIEW_STATE=changes_requested CONFIGY=

@@ -69,6 +69,14 @@ jobs:
             exit 0
           fi
 
+          # Anyone here requesting changes blocks the merge, required or not. Matches the job's `if`.
+          KNOWN_REVIEWERS='[
+            {"login": "lucos-code-reviewer[bot]", "id": 264151378},
+            {"login": "lucas42", "id": 428847},
+            {"login": "lucos-security[bot]", "id": 264791234},
+            {"login": "lucos-site-reliability[bot]", "id": 264646982}
+          ]'
+
           CONFIG=""
           for attempt in 1 2 3; do
             [ "$attempt" -eq 1 ] || sleep $(((attempt - 1) * 5))
@@ -101,21 +109,22 @@ jobs:
           [ "$APPROVERS" != "[]" ] || disarm_and_fail "no required approver is left once the PR author is excluded; every PR needs an approver who didn't raise it"
           echo "Required approvers: $(jq -r 'map(.name) | join(", ")' <<<"$APPROVERS")"
 
-          # Sets HEAD, STATE and MISSING (the required approvers who haven't approved).
+          # Sets HEAD, STATE and MISSING: required approvers yet to approve, plus known reviewers requesting changes.
           evaluate() {
             local pr reviews
             pr=$(gh pr view "$PR_URL" --json headRefOid,state) || return 1
             HEAD=$(jq -er '.headRefOid' <<<"$pr") || return 1
             STATE=$(jq -er '.state' <<<"$pr") || return 1
             reviews=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews?per_page=100") || return 1
-            MISSING=$(jq -rn --argjson approvers "$APPROVERS" --arg head "$HEAD" --slurpfile pages <(printf '%s' "$reviews") '
+            MISSING=$(jq -rn --argjson approvers "$APPROVERS" --argjson known "$KNOWN_REVIEWERS" --arg head "$HEAD" --slurpfile pages <(printf '%s' "$reviews") '
               (if ($pages | length) > 0 and all($pages[]; type == "array") then $pages | add else error("unexpected reviews response") end) as $reviews
-              | [$approvers[] | . as $a
-                  | ([$reviews[] | select(.user.login == $a.login and .user.id == $a.id
-                        and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")))] | last) as $latest
-                  | select($latest.state != "APPROVED" or ($a.pin and $latest.commit_id != $head))
+              | def latest($who): [$reviews[] | select(.user.login == $who.login and .user.id == $who.id
+                    and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")))] | last;
+                [$approvers[] | . as $a | latest($a) as $r
+                  | select($r.state != "APPROVED" or ($a.pin and $r.commit_id != $head))
                   | $a.name]
-              | join(", ")')
+                + [$known[] | . as $k | select(latest($k).state == "CHANGES_REQUESTED") | $k.login]
+              | unique | join(", ")')
           }
 
           # Prints the required check names as a JSON array. Fails unless both sources give a definite answer.
