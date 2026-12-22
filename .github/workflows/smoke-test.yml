@@ -215,6 +215,15 @@ jobs:
       - uses: actions/checkout@v7
       - run: ./scripts/test-dependabot-merge-step.sh
 
+  # Logic check: runs the real merge step script from the reusable code-reviewer
+  # workflow against a fake gh (scripts/test-code-reviewer-merge-step.sh).
+  smoke-test-code-reviewer-merge-step:
+    name: Code reviewer merge step only merges with every required approval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/test-code-reviewer-merge-step.sh
+
   # Behavioural check: a non-Dependabot PR on a repo whose caller omits the required
   # secrets must produce startup_failure — not a silent success with a skipped job.
   # This is the runtime companion to the structural check above (issue #60).

@@ -1,5 +1,9 @@
 name: Auto-merge on code reviewer approval
 
+# Merges a PR once every required approver has approved it (lucas42/lucos ADR-0013):
+# lucos-code-reviewer, plus lucas42 on supervised repos, plus configy's additionalReviewers,
+# minus the PR's author.
+
 on:
   workflow_call:
     secrets:
@@ -14,103 +18,217 @@ permissions:
 jobs:
   auto-merge:
     runs-on: ubuntu-latest
-    # Allow approvals from either lucos-code-reviewer[bot] or lucas42.
-    # The step below validates which is expected for this repo based on
-    # unsupervisedAgentCode from configy.
+    # Only known reviewers can set this off. Keep in step with the identities in the step below.
     if: |
       github.event_name == 'pull_request_review' &&
-      github.event.review.state == 'approved' &&
+      github.event.action == 'submitted' &&
       (
         (github.event.review.user.login == 'lucos-code-reviewer[bot]' && github.event.review.user.id == 264151378) ||
-        (github.event.review.user.login == 'lucas42' && github.event.review.user.id == 428847)
+        (github.event.review.user.login == 'lucas42' && github.event.review.user.id == 428847) ||
+        (github.event.review.user.login == 'lucos-security[bot]' && github.event.review.user.id == 264791234) ||
+        (github.event.review.user.login == 'lucos-site-reliability[bot]' && github.event.review.user.id == 264646982)
       )
     steps:
-      - name: Check unsupervisedAgentCode and decide whether to merge
-        id: check-reviewer
-        env:
-          REPO_NAME: ${{ github.event.repository.name }}
-          REVIEWER_LOGIN: ${{ github.event.review.user.login }}
-        run: |
-          # Fetch repo config from configy, retrying to ride out transient failures.
-          # Three distinct states must be distinguished:
-          #   1. configy says unsupervisedAgentCode=true  → bot approval is correct → merge
-          #   2. configy says unsupervisedAgentCode=false → human review expected   → skip (correct silence)
-          #   3. lookup failed (network error / non-200 / field absent)             → fail loudly (NOT silent skip)
-          # States 2 and 3 must NOT collapse to the same output — a silent skip
-          # for state 3 is indistinguishable from state 2 and strands PRs without
-          # any signal of failure.
-          LOOKUP_SUCCESS=false
-          UNSUPERVISED=""
-
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s --max-time 30 \
-              -o /tmp/configy_response.json \
-              -w "%{http_code}" \
-              "https://configy.l42.eu/repositories/${REPO_NAME}" \
-              -H "Accept: application/json" 2>/dev/null)
-            CURL_EXIT=$?
-
-            if [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_CODE" = "200" ]; then
-              CONFIGY_RESPONSE=$(cat /tmp/configy_response.json)
-              if echo "$CONFIGY_RESPONSE" | jq -e 'has("unsupervisedAgentCode")' > /dev/null 2>&1; then
-                UNSUPERVISED=$(echo "$CONFIGY_RESPONSE" | jq -r '.unsupervisedAgentCode')
-                LOOKUP_SUCCESS=true
-                break
-              fi
-              echo "Attempt ${attempt}/3: configy returned HTTP 200 but 'unsupervisedAgentCode' field absent in response"
-            else
-              echo "Attempt ${attempt}/3: configy lookup failed (curl_exit=${CURL_EXIT}, http_code=${HTTP_CODE})"
-            fi
-
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 5))
-            fi
-          done
-
-          if [ "$LOOKUP_SUCCESS" != "true" ]; then
-            echo "::error::Could not determine supervision status for ${REPO_NAME} after 3 attempts. Re-run this workflow once configy is reachable."
-            exit 1
-          fi
-
-          echo "unsupervisedAgentCode=${UNSUPERVISED}"
-
-          if [ "$UNSUPERVISED" = "true" ]; then
-            EXPECTED_REVIEWER="lucos-code-reviewer[bot]"
-          else
-            EXPECTED_REVIEWER="lucas42"
-          fi
-
-          if [ "$REVIEWER_LOGIN" = "$EXPECTED_REVIEWER" ]; then
-            echo "Reviewer '${REVIEWER_LOGIN}' matches expected reviewer for this repo. Proceeding with auto-merge."
-            echo "should_merge=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Reviewer '${REVIEWER_LOGIN}' is not the expected reviewer '${EXPECTED_REVIEWER}' for this repo (unsupervisedAgentCode=${UNSUPERVISED}). Skipping auto-merge."
-            echo "should_merge=false" >> "$GITHUB_OUTPUT"
-          fi
-
+      # A GitHub App token, because a GITHUB_TOKEN merge doesn't trigger downstream workflows.
       - name: Generate GitHub App token
         id: app-token
-        if: steps.check-reviewer.outputs.should_merge == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.LUCOS_CI_APP_ID }}
           private-key: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
-      # Use a GitHub App token instead of GITHUB_TOKEN because GITHUB_TOKEN
-      # events don't trigger downstream workflows or side-effects.
-      - name: Enable auto-merge
-        if: steps.check-reviewer.outputs.should_merge == 'true'
+
+      - name: Merge, or arm auto-merge, once every required approver has approved
+        id: merge
+        # Never use `gh pr merge --auto` here: gh may silently merge instead of arming.
         run: |
+          set -uo pipefail
+          MAX_ATTEMPTS=5
+          RETRY_DELAY=10
+          ERR=$(mktemp)
+
+          fail() { echo "::error::Not merging ${PR_URL}: $1"; exit 1; }
+
+          # Leaves auto-merge off. Dependabot PRs are armed by their own workflow, so are left alone.
+          disarm() {
+            if [ "$AUTHOR_LOGIN" = "dependabot[bot]" ] && [ "$AUTHOR_ID" = "49699333" ]; then
+              echo "Leaving auto-merge as it is on a Dependabot PR."
+              return 0
+            fi
+            local armed
+            gh pr merge --disable-auto "$PR_URL" || true
+            armed=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest // empty') || fail "could not confirm auto-merge is off"
+            [ -z "$armed" ] || fail "auto-merge is still armed after trying to disable it"
+            echo "Auto-merge is off."
+          }
+
+          disarm_and_fail() { echo "::error::$1"; disarm; fail "$1"; }
+
+          if [ "$REVIEW_STATE" = "changes_requested" ]; then
+            echo "Changes requested by ${REVIEWER_LOGIN}."
+            disarm
+            exit 0
+          fi
+
+          # Anyone here requesting changes blocks the merge, required or not. Matches the job's `if`.
+          KNOWN_REVIEWERS='[
+            {"login": "lucos-code-reviewer[bot]", "id": 264151378},
+            {"login": "lucas42", "id": 428847},
+            {"login": "lucos-security[bot]", "id": 264791234},
+            {"login": "lucos-site-reliability[bot]", "id": 264646982}
+          ]'
+
+          CONFIG=""
           for attempt in 1 2 3; do
-            if gh pr merge --auto --merge "$PR_URL"; then
+            [ "$attempt" -eq 1 ] || sleep $(((attempt - 1) * 5))
+            if RESPONSE=$(curl -sf --max-time 30 -H "Accept: application/json" "https://configy.l42.eu/repositories/${REPO_NAME}") &&
+              jq -e '(.unsupervisedAgentCode | type == "boolean") and (.additionalReviewers | type == "array" and all(.[]; type == "string"))' >/dev/null 2>&1 <<<"$RESPONSE"; then
+              CONFIG=$RESPONSE
+              break
+            fi
+            echo "Attempt ${attempt}/3: could not read unsupervisedAgentCode and additionalReviewers from configy"
+          done
+          [ -n "$CONFIG" ] || disarm_and_fail "could not read the approval policy for ${REPO_NAME} from configy; re-run once it is reachable"
+
+          # `pin` marks approvers whose approval only counts on the current head.
+          APPROVERS=$(jq -ce '
+            {
+              "lucos-security": {login: "lucos-security[bot]", id: 264791234},
+              "lucos-site-reliability": {login: "lucos-site-reliability[bot]", id: 264646982}
+            } as $specialists
+            | [{name: "lucos-code-reviewer", login: "lucos-code-reviewer[bot]", id: 264151378, pin: false}]
+              + (if .unsupervisedAgentCode then [] else [{name: "lucas42", login: "lucas42", id: 428847, pin: false}] end)
+              + [.additionalReviewers[] | . as $name
+                  | ($specialists[$name] // error("unknown additional reviewer \($name)"))
+                  | . + {name: $name, pin: true}]' <<<"$CONFIG") || disarm_and_fail "could not map every additional reviewer to an identity: $(jq -c '.additionalReviewers' <<<"$CONFIG")"
+
+          is_author='.login == $login and .id == ($id | tonumber)'
+          for name in $(jq -r --arg login "$AUTHOR_LOGIN" --arg id "$AUTHOR_ID" ".[] | select(${is_author}) | .name" <<<"$APPROVERS"); do
+            echo "::notice::approver ${name} excused — PR author"
+          done
+          APPROVERS=$(jq -c --arg login "$AUTHOR_LOGIN" --arg id "$AUTHOR_ID" "map(select((${is_author}) | not))" <<<"$APPROVERS")
+          [ "$APPROVERS" != "[]" ] || disarm_and_fail "no required approver is left once the PR author is excluded; every PR needs an approver who didn't raise it"
+          echo "Required approvers: $(jq -r 'map(.name) | join(", ")' <<<"$APPROVERS")"
+
+          # Sets HEAD, STATE and MISSING: required approvers yet to approve, plus known reviewers requesting changes.
+          evaluate() {
+            local pr reviews
+            pr=$(gh pr view "$PR_URL" --json headRefOid,state) || return 1
+            HEAD=$(jq -er '.headRefOid' <<<"$pr") || return 1
+            STATE=$(jq -er '.state' <<<"$pr") || return 1
+            reviews=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews?per_page=100") || return 1
+            MISSING=$(jq -rn --argjson approvers "$APPROVERS" --argjson known "$KNOWN_REVIEWERS" --arg head "$HEAD" --slurpfile pages <(printf '%s' "$reviews") '
+              (if ($pages | length) > 0 and all($pages[]; type == "array") then $pages | add else error("unexpected reviews response") end) as $reviews
+              | def latest($who): [$reviews[] | select(.user.login == $who.login and .user.id == $who.id
+                    and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")))] | last;
+                [$approvers[] | . as $a | latest($a) as $r
+                  | select($r.state != "APPROVED" or ($a.pin and $r.commit_id != $head))
+                  | $a.name]
+                + [$known[] | . as $k | select(latest($k).state == "CHANGES_REQUESTED") | $k.login]
+              | unique | join(", ")')
+          }
+
+          # Prints the required check names as a JSON array. Fails unless both sources give a definite answer.
+          required_checks() {
+            local branch protection rules
+            branch=$(jq -rn --arg b "$BASE_REF" '$b | @uri') || return 1
+            protection=$(gh api "repos/${REPO}/branches/${branch}") || return 1
+            rules=$(gh api --paginate "repos/${REPO}/rules/branches/${branch}?per_page=100") || return 1
+            jq -cen --argjson protection "$protection" --slurpfile rules <(printf '%s' "$rules") '
+              def names: if type == "array" and all(.[]; type == "string") then . else error("unexpected list of required checks") end;
+              ($protection.protection.required_status_checks.contexts | names) as $classic
+              | (if ($rules | length) > 0 and all($rules[]; type == "array") then $rules | add else error("unexpected rules response") end)
+              | [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | map(.context) | names[]]
+              | . + $classic | unique'
+          }
+
+          # Prints the required checks that have not passed, as a JSON array.
+          unpassed_checks() {
+            local results
+            if ! results=$(gh pr checks "$PR_URL" --json name,bucket 2>"$ERR"); then
+              grep -q "no checks reported" "$ERR" || { cat "$ERR" >&2; return 1; }
+              results='[]'
+            fi
+            jq -cen --argjson required "$1" --argjson results "$results" '
+              [$required[] as $name
+                | [$results[] | select(.name == $name) | .bucket] as $buckets
+                | select(($buckets | length) == 0 or any($buckets[]; . != "pass" and . != "skipping"))
+                | $name]'
+          }
+
+          for ATTEMPT in $(seq 1 "$MAX_ATTEMPTS"); do
+            [ "$ATTEMPT" -eq 1 ] || sleep "$RETRY_DELAY"
+            echo "Attempt ${ATTEMPT} of ${MAX_ATTEMPTS}"
+
+            evaluate || fail "could not read the PR and its reviews"
+            if [ "$STATE" != "OPEN" ]; then
+              echo "PR is ${STATE}; nothing to do."
               exit 0
             fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "Attempt ${attempt} failed, retrying in $((attempt * 5))s..."
-              sleep $((attempt * 5))
+            if [ -n "$MISSING" ]; then
+              echo "Still waiting for approval of ${HEAD} from: ${MISSING}"
+              disarm
+              exit 0
             fi
+            # A later comment must not merge commits pushed since the approvals.
+            if [ "$REVIEW_STATE" != "approved" ]; then
+              echo "Only an approval triggers a merge."
+              exit 0
+            fi
+
+            REQUIRED=$(required_checks) || fail "could not read which checks ${REPO} requires on ${BASE_REF}"
+            echo "Required checks: ${REQUIRED}"
+
+            if [ "$REQUIRED" != "[]" ]; then
+              STATUS=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus') || fail "could not read the merge state"
+              echo "Merge state: ${STATUS}"
+              case "$STATUS" in
+                CLEAN|UNSTABLE|HAS_HOOKS)
+                  UNPASSED=$(unpassed_checks "$REQUIRED") || fail "could not read the check results"
+                  if [ "$UNPASSED" != "[]" ]; then
+                    echo "Required checks not passed yet: ${UNPASSED}"
+                    continue
+                  fi
+                  ;;
+                "") fail "the merge state is empty" ;;
+                *)
+                  if OUTPUT=$(gh api graphql -f id="$PR_NODE_ID" -f query='
+                    mutation($id: ID!) {
+                      enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE}) {
+                        pullRequest { number }
+                      }
+                    }' 2>&1); then
+                    echo "Armed auto-merge; GitHub will merge once the required checks pass."
+                    # A review requesting changes may have landed while arming, after its own run found nothing to disarm.
+                    evaluate || disarm_and_fail "could not re-read the reviews after arming"
+                    [ -z "$MISSING" ] || disarm
+                    exit 0
+                  fi
+                  echo "$OUTPUT"
+                  # The checks finished between reading the state and arming.
+                  [[ "$OUTPUT" == *"is in unstable status"* || "$OUTPUT" == *"is in clean status"* ]] || fail "arming auto-merge failed"
+                  continue
+                  ;;
+              esac
+            fi
+
+            if OUTPUT=$(gh pr merge --merge --match-head-commit "$HEAD" "$PR_URL" 2>&1); then
+              echo "Merged directly at ${HEAD}."
+              exit 0
+            fi
+            echo "$OUTPUT"
+            # The base branch or the PR's head moved.
+            [[ "$OUTPUT" == *"Base branch was modified"* || "$OUTPUT" == *"Head branch was modified"* ]] || fail "the merge failed"
           done
-          echo "All retry attempts exhausted"
-          exit 1
+          fail "gave up after ${MAX_ATTEMPTS} attempts"
         env:
+          REPO: ${{ github.repository }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NODE_ID: ${{ github.event.pull_request.node_id }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEWER_LOGIN: ${{ github.event.review.user.login }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
