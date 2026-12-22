@@ -6,11 +6,14 @@ cd "$(dirname "$0")/.." || exit 1
 WORKFLOW=.github/workflows/reusable-dependabot-auto-merge.yml
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
-python3 - "$WORKFLOW" "$TMP/step.sh" <<'PY'
+python3 - "$WORKFLOW" "$TMP/step.sh" "$TMP/prerelease.sh" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["dependabot"]["steps"]
 open(sys.argv[2], "w").write(next(s["run"] for s in steps if s.get("id") == "arm"))
+open(sys.argv[3], "w").write(next(s["run"] for s in steps if s.get("id") == "prerelease"))
+assert next(s["if"] for s in steps if s.get("id") == "arm") == "steps.prerelease.outputs.found == 'false'"
 PY
+[ $? = 0 ] || { echo "FAIL: could not extract the steps"; exit 1; }
 
 mkdir "$TMP/bin"
 cat > "$TMP/bin/gh" <<'GH'
@@ -31,6 +34,10 @@ case "$*" in
   "pr checks https://github.com/o/r/pull/1 --json name,bucket") respond CHECKS ;;
   "api graphql -f id=NODE -f head=aaa -f query="*enablePullRequestAutoMerge*'expectedHeadOid: $head'*) echo arm >> "$CALLS"; respond ARM ;;
   "pr merge --merge --match-head-commit aaa https://github.com/o/r/pull/1") echo merge >> "$CALLS"; respond MERGE ;;
+  "api --paginate repos/o/r/pulls/1/files?per_page=100 --jq .[]") respond FILES ;;
+  "api repos/o/r/pulls/1 --jq .changed_files") respond COUNT ;;
+  "pr merge --disable-auto https://github.com/o/r/pull/1") echo disarm >> "$CALLS"; respond DISARM ;;
+  "pr close https://github.com/o/r/pull/1 --comment "*) echo close >> "$CALLS"; respond CLOSE ;;
   *) echo "unexpected: gh $*" | tee -a "$CALLS" >&2; exit 1 ;;
 esac
 GH
@@ -96,6 +103,38 @@ run_case "auto-merge turned off: fails, never merges"    "arm"         1 MERGE_S
 run_case "any other merge error: fails"                  "merge"       1 MERGE='!GraphQL: Head branch was modified (mergePullRequest)'
 run_case "attempts run out arming: fails"                "arm arm arm arm arm"           1 MERGE_STATE=BLOCKED "ARM=$UNSTABLE_ERR"
 run_case "attempts run out merging: fails"               "merge merge merge merge merge" 1 "MERGE=$BASE_ERR"
+
+patch_of() { # filename added-line [changes]
+  jq -cn --arg f "$1" --arg l "$2" '{filename: $f, changes: 2, patch: ("@@ -1 +1 @@\n-FROM python:3.15.1-alpine\n" + $l)}'
+}
+run_prerelease() { # name expected_calls exit_code found [VAR=val ...]
+  local name=$1 want=$2 code=$3 found=$4 rc got out; shift 4
+  rm -rf "$TMP/state"; mkdir "$TMP/state"; : > "$TMP/calls"; : > "$TMP/output"
+  env FILES="$(patch_of Dockerfile '+FROM python:3.15.2-alpine')" COUNT=1 DISARM=ok CLOSE=ok "$@" \
+    PATH="$TMP/bin:$PATH" CALLS="$TMP/calls" STATE="$TMP/state" GITHUB_OUTPUT="$TMP/output" GITHUB_TOKEN=x REPO=o/r \
+    PR_NUMBER=1 PR_URL=https://github.com/o/r/pull/1 bash -e "$TMP/prerelease.sh" > "$TMP/log" 2>&1
+  rc=$?; got=$(paste -sd' ' "$TMP/calls"); out=$(cat "$TMP/output")
+  if [ "$got" = "$want" ] && [ "$rc" = "$code" ] && [ "$out" = "$found" ]; then echo "PASS: $name"
+  else echo "FAIL: $name (calls='$got' want '$want', exit=$rc want $code, output='$out' want '$found')"; sed 's/^/    /' "$TMP/log"; fail=1; fi
+}
+
+for line in '+FROM python:3.16.0a3-alpine' '+FROM python:3.15.0b2' '+FROM php:8.5.0RC1-apache' '+FROM docker.io/library/python:3.16.0alpha1 AS build'; do
+  run_prerelease "pre-release ${line#+FROM }: closes" "disarm close" 0 found=true "FILES=$(patch_of app/Dockerfile "$line")"
+done
+for line in '+FROM python:3.15.3-alpine' '+FROM php:8.4.12-apache-bookworm' '+FROM nginx:1.31.0rc1'; do
+  run_prerelease "${line#+FROM }: left to merge" "" 0 found=false "FILES=$(patch_of Dockerfile "$line")"
+done
+run_prerelease "a pre-release being replaced: left to merge" "" 0 found=false \
+  'FILES={"filename":"Dockerfile","changes":2,"patch":"-FROM python:3.16.0a3\n+FROM python:3.15.3"}'
+run_prerelease "a pre-release in one of several files: closes" "disarm close" 0 found=true COUNT=2 \
+  "FILES=$(patch_of Dockerfile '+FROM python:3.15.3') $(patch_of worker/Dockerfile '+FROM python:3.16.0a3')"
+run_prerelease "the changes can't be read: fails"        ""             1 "" FILES='!HTTP 502'
+run_prerelease "the file count can't be read: fails"     ""             1 "" COUNT='!HTTP 502'
+run_prerelease "files missing from the list: fails"      ""             1 "" COUNT=2
+run_prerelease "a Dockerfile with no patch: fails"       ""             1 "" 'FILES={"filename":"Dockerfile","changes":2}'
+run_prerelease "a lockfile with no patch: left to merge" ""             0 found=false 'FILES={"filename":"package-lock.json","changes":30000}'
+run_prerelease "closing fails: fails"                    "disarm close" 1 "" CLOSE='!HTTP 502' "FILES=$(patch_of Dockerfile '+FROM python:3.16.0a3')"
+run_prerelease "disarming fails: still closes"           "disarm close" 0 found=true DISARM='!not armed' "FILES=$(patch_of Dockerfile '+FROM python:3.16.0a3')"
 
 if grep -v '^ *#' "$WORKFLOW" | grep -q 'pr merge --auto'; then echo "FAIL: the workflow uses gh pr merge --auto"; fail=1; fi
 exit $fail

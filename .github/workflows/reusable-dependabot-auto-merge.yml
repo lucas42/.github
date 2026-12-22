@@ -100,8 +100,41 @@ jobs:
         with:
           app-id: ${{ secrets.LUCOS_CI_APP_ID }}
           private-key: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
+      - name: Close the PR if it moves Python or PHP to a pre-release version
+        id: prerelease
+        run: |
+          set -uo pipefail
+          fail() { echo "::error::Not merging ${PR_URL}: $1"; exit 1; }
+
+          FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[]') || fail "could not read the PR's changes"
+          EXPECTED=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files') || fail "could not read the PR's file count"
+          [ "$(jq -s 'length' <<<"$FILES")" = "$EXPECTED" ] || fail "listed files do not match the PR's file count of ${EXPECTED}"
+          # GitHub omits the patch for very large files; a Dockerfile must never go unread.
+          UNREAD=$(jq -r 'select((.filename | test("dockerfile|containerfile"; "i")) and .changes > 0 and .patch == null) | .filename' <<<"$FILES") || fail "could not parse the PR's changes"
+          [ -z "$UNREAD" ] || fail "could not read the changes to ${UNREAD}"
+          ADDED=$(jq -r '.patch // empty' <<<"$FILES") || fail "could not parse the PR's changes"
+
+          RC=0
+          MATCH=$(grep -iE '^\+FROM +([^ ]*/)?(python|php):[0-9][0-9.]*(a|b|rc|alpha|beta)[0-9]+' <<<"$ADDED") || RC=$?
+          case $RC in
+            0) ;;
+            1) echo "found=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) fail "could not search the PR's changes" ;;
+          esac
+
+          echo "::warning::Closing ${PR_URL}, which offers a pre-release version: ${MATCH}"
+          # Auto-merge may have been armed by an earlier run, so turn it off first.
+          gh pr merge --disable-auto "$PR_URL" || true
+          gh pr close "$PR_URL" --comment "Closing because this moves Python or PHP to a pre-release version, which we don't deploy. See https://github.com/lucas42/lucos/issues/344" || fail "it offers a pre-release version, but closing it failed"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
       - name: Merge, or arm auto-merge if checks are still running
         id: arm
+        if: steps.prerelease.outputs.found == 'false'
         # Never use `gh pr merge --auto` here: gh may silently merge instead of arming.
         run: |
           set -uo pipefail
