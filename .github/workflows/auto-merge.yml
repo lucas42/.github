@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   reusable:
-    uses: ./.github/workflows/reusable-code-reviewer-auto-merge.yml
+    # @main on purpose: a relative path would run the PR's own copy with the lucos-ci key.
+    uses: lucas42/.github/.github/workflows/reusable-code-reviewer-auto-merge.yml@main
     secrets:
       LUCOS_CI_APP_ID: ${{ secrets.LUCOS_CI_APP_ID }}
       LUCOS_CI_PRIVATE_KEY: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
