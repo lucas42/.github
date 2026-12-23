@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
 
+# RUN_ID includes the attempt, so a re-run can't read the previous attempt's workflow runs.
 jobs:
   # Smoke test: a non-Dependabot PR on a repo that uses dependabot-auto-merge
   # should complete with conclusion 'success' and the 'dependabot' job skipped.
@@ -31,7 +32,7 @@ jobs:
         id: create-branch
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           BRANCH="smoke-test-non-dependabot-${RUN_ID}"
           echo "branch=${BRANCH}" >> $GITHUB_OUTPUT
@@ -60,7 +61,7 @@ jobs:
         id: create-pr
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           BRANCH: ${{ steps.create-branch.outputs.branch }}
         run: |
           PR_NUMBER=$(gh api repos/lucas42/.github-test/pulls \
@@ -245,7 +246,7 @@ jobs:
         id: create-branch
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           BRANCH="smoke-test-no-secrets-${RUN_ID}"
           echo "branch=${BRANCH}" >> $GITHUB_OUTPUT
@@ -270,7 +271,7 @@ jobs:
         id: create-pr
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           BRANCH: ${{ steps.create-branch.outputs.branch }}
         run: |
           PR_NUMBER=$(gh api repos/lucas42/.github-test/pulls \
@@ -372,7 +373,7 @@ jobs:
         id: create-branch
         env:
           GH_TOKEN: ${{ steps.developer-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           BRANCH="smoke-test-code-reviewer-${RUN_ID}"
           echo "branch=${BRANCH}" >> $GITHUB_OUTPUT
@@ -401,7 +402,7 @@ jobs:
         id: create-pr
         env:
           GH_TOKEN: ${{ steps.developer-token.outputs.token }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           BRANCH: ${{ steps.create-branch.outputs.branch }}
         run: |
           PR_NUMBER=$(gh api repos/lucas42/.github-test/pulls \
