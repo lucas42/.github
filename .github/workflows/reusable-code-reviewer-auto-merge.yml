@@ -90,6 +90,7 @@ jobs:
           [ -n "$CONFIG" ] || disarm_and_fail "could not read the approval policy for ${REPO_NAME} from configy; re-run once it is reachable"
 
           # `pin` marks approvers whose approval only counts on the current head.
+          # GitHub moves an approval's commit_id across a clean merge of the base, so a match doesn't prove the reviewer saw that base (#87).
           APPROVERS=$(jq -ce '
             {
               "lucos-security": {login: "lucos-security[bot]", id: 264791234},
