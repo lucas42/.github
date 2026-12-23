@@ -100,7 +100,7 @@ jobs:
         with:
           app-id: ${{ secrets.LUCOS_CI_APP_ID }}
           private-key: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
-      - name: Close the PR if it moves Python or PHP to a pre-release version
+      - name: Close the PR if it moves a base image to a pre-release version
         id: prerelease
         run: |
           set -uo pipefail
@@ -115,8 +115,10 @@ jobs:
           [ -z "$UNREAD" ] || fail "could not read the changes to ${UNREAD}"
           ADDED=$(jq -r '.patch // empty' <<<"$FILES") || fail "could not parse the PR's changes"
 
+          # The image each added FROM line names, without flags, digest or stage name.
+          IMAGES=$(sed -nE 's/^\+FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]@]+).*/\2/Ip' <<<"$ADDED") || fail "could not parse the PR's changes"
           RC=0
-          MATCH=$(grep -iE '^\+FROM +([^ ]*/)?(python|php):[0-9][0-9.]*(a|b|rc|alpha|beta)[0-9]+' <<<"$ADDED") || RC=$?
+          MATCH=$(grep -iE ':v?[0-9][0-9._]*[-.]?(a|b|rc|ea|alpha|beta)([-.]?[0-9]|-|$)' <<<"$IMAGES") || RC=$?
           case $RC in
             0) ;;
             1) echo "found=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
@@ -126,7 +128,7 @@ jobs:
           echo "::warning::Closing ${PR_URL}, which offers a pre-release version: ${MATCH}"
           # Auto-merge may have been armed by an earlier run, so turn it off first.
           gh pr merge --disable-auto "$PR_URL" || true
-          gh pr close "$PR_URL" --comment "Closing because this moves Python or PHP to a pre-release version, which we don't deploy. See https://github.com/lucas42/lucos/issues/344" || fail "it offers a pre-release version, but closing it failed"
+          gh pr close "$PR_URL" --comment "Closing because this moves a base image to a pre-release version, which we don't deploy. See https://github.com/lucas42/lucos/issues/345" || fail "it offers a pre-release version, but closing it failed"
           echo "found=true" >> "$GITHUB_OUTPUT"
         env:
           REPO: ${{ github.repository }}

@@ -118,10 +118,15 @@ run_prerelease() { # name expected_calls exit_code found [VAR=val ...]
   else echo "FAIL: $name (calls='$got' want '$want', exit=$rc want $code, output='$out' want '$found')"; sed 's/^/    /' "$TMP/log"; fail=1; fi
 }
 
-for line in '+FROM python:3.16.0a3-alpine' '+FROM python:3.15.0b2' '+FROM php:8.5.0RC1-apache' '+FROM docker.io/library/python:3.16.0alpha1 AS build'; do
+for line in '+FROM python:3.16.0a3-alpine' '+FROM python:3.15.0b2' '+FROM php:8.5.0RC1-apache' '+FROM docker.io/library/python:3.16.0alpha1 AS build' \
+  '+FROM nginx:1.31.0rc1' '+FROM golang:1.27rc1-alpine' '+FROM node:27.0.0-rc.1' '+FROM postgres:18beta1' '+FROM erlang:29.0-rc1' \
+  '+FROM eclipse-temurin:26-ea-jdk' '+FROM mariadb:12.0-rc' '+FROM --platform=$BUILDPLATFORM golang:1.27rc1 AS build' \
+  '+from golang:1.27rc1' '+FROM golang:1.27rc1@sha256:abc123'; do
   run_prerelease "pre-release ${line#+FROM }: closes" "disarm close" 0 found=true "FILES=$(patch_of app/Dockerfile "$line")"
 done
-for line in '+FROM python:3.15.3-alpine' '+FROM php:8.4.12-apache-bookworm' '+FROM nginx:1.31.0rc1'; do
+for line in '+FROM python:3.15.3-alpine' '+FROM php:8.4.12-apache-bookworm' '+FROM golang:1.27.1-alpine3.22' '+FROM postgres:16-bookworm' \
+  '+FROM maven:3.9.11-eclipse-temurin-25 AS build' '+FROM eclipse-temurin:25.0.5.1_2-jdk-alpine' '+FROM clojure:temurin-27-lein-2.13.1' \
+  '+FROM debian:trixie-20261201-slim' '+FROM registry.example:5000/a/b:1.2.3' '+FROM alpine' '+FROM python:3.15.3 AS rc1' '+# FROM golang:1.27rc1'; do
   run_prerelease "${line#+FROM }: left to merge" "" 0 found=false "FILES=$(patch_of Dockerfile "$line")"
 done
 run_prerelease "a pre-release being replaced: left to merge" "" 0 found=false \
