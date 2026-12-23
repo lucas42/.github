@@ -1,0 +1,17 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+  contents: write
+
+jobs:
+  dependabot:
+    # @main on purpose: a relative path would run the PR's own copy with the lucos-ci key.
+    uses: lucas42/.github/.github/workflows/reusable-dependabot-auto-merge.yml@main
+    secrets:
+      LUCOS_CI_APP_ID: ${{ secrets.LUCOS_CI_APP_ID }}
+      LUCOS_CI_PRIVATE_KEY: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
