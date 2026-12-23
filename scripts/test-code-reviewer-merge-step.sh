@@ -142,6 +142,7 @@ run_case "rules can't be read: fails"                           "" 1 RULES='!HTT
 run_case "changes requested while arming: disarms again"        "arm disarm" 0 MERGE_STATE=BLOCKED REVIEWS="$(reviews "$BOT")"$'\n'"$(reviews "$BOT" "$(review lucos-code-reviewer CHANGES_REQUESTED)")"
 run_case "'clean status' when arming: merges next"              "arm merge" 0 MERGE_STATE=BLOCKED$'\n'CLEAN ARM='!gh: Pull request is in clean status'
 run_case "'unstable status' when arming: merges next"           "arm merge" 0 MERGE_STATE=BLOCKED$'\n'UNSTABLE ARM='!gh: Pull request is in unstable status'
+run_case "merged by another run while arming: succeeds"         "arm" 0 MERGE_STATE=UNKNOWN VIEW='{"headRefOid":"aaa","state":"OPEN"}'$'\n''{"headRefOid":"aaa","state":"MERGED"}' ARM='!gh: Pull request Pull request is already merged'
 run_case "auto-merge turned off: fails, never merges"           "arm" 1 MERGE_STATE=BLOCKED$'\n'CLEAN ARM='!gh: Auto merge is not allowed for this repository'
 run_case "'Base branch was modified': merges next"              "merge merge" 0 MERGE='!GraphQL: Base branch was modified. Review and try the merge again.'$'\n'merged
 run_case "head moved on merge: re-evaluates the specialist"     "merge disarm" 0 CONFIGY="$SECURITY" REVIEWS="$(reviews "$SEC" "$BOT")" MERGE='!GraphQL: Head branch was modified. Review and try the merge again.' VIEW='{"headRefOid":"aaa","state":"OPEN"}'$'\n''{"headRefOid":"bbb","state":"OPEN"}'

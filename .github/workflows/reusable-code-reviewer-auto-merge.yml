@@ -204,8 +204,8 @@ jobs:
                     exit 0
                   fi
                   echo "$OUTPUT"
-                  # The checks finished between reading the state and arming.
-                  [[ "$OUTPUT" == *"is in unstable status"* || "$OUTPUT" == *"is in clean status"* ]] || fail "arming auto-merge failed"
+                  # The checks finished, or the PR was merged, between reading the state and arming.
+                  [[ "$OUTPUT" == *"is in unstable status"* || "$OUTPUT" == *"is in clean status"* || "$OUTPUT" == *"is already merged"* ]] || fail "arming auto-merge failed"
                   continue
                   ;;
               esac
