@@ -129,6 +129,18 @@ for line in '+FROM python:3.15.3-alpine' '+FROM php:8.4.12-apache-bookworm' '+FR
   '+FROM debian:trixie-20261201-slim' '+FROM registry.example:5000/a/b:1.2.3' '+FROM alpine' '+FROM python:3.15.3 AS rc1' '+# FROM golang:1.27rc1'; do
   run_prerelease "${line#+FROM }: left to merge" "" 0 found=false "FILES=$(patch_of Dockerfile "$line")"
 done
+for line in '+    image: mariadb:13.0.1-rc' '+    image: "getmeili/meilisearch:v1.61.0-rc.1@sha256:abc123"' "+    image: 'quay.io/oauth2-proxy/oauth2-proxy:v7.16.0-rc1'"; do
+  for file in docker-compose.yml test/gate/compose.yaml; do
+    run_prerelease "${line#+    } in $file: closes" "disarm close" 0 found=true "FILES=$(patch_of $file "$line")"
+  done
+done
+for line in '+    image: mariadb:13.1.2' '+    image: getmeili/meilisearch:v1.60.2@sha256:abc123' '+    image: lucas42/app:${VERSION:-latest}' \
+  '+    # image: mariadb:13.0.1-rc' '+    image: nginx:1.29.0 # was 1.29.0-rc1'; do
+  run_prerelease "${line#+    }: left to merge" "" 0 found=false "FILES=$(patch_of docker-compose.yml "$line")"
+done
+run_prerelease "an image line outside a compose file: left to merge" "" 0 found=false \
+  "FILES=$(patch_of .circleci/config.yml '+      image: cimg/base:1.0.0-rc1')"
+run_prerelease "a compose file with no patch: fails"    "disarm"             1 "" 'FILES={"filename":"docker-compose.yml","changes":2}'
 run_prerelease "a pre-release being replaced: left to merge" "" 0 found=false \
   'FILES={"filename":"Dockerfile","changes":2,"patch":"-FROM python:3.16.0a3\n+FROM python:3.15.3"}'
 run_prerelease "a pre-release in one of several files: closes" "disarm close" 0 found=true COUNT=2 \

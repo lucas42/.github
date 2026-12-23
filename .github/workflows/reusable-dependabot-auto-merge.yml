@@ -100,7 +100,7 @@ jobs:
         with:
           app-id: ${{ secrets.LUCOS_CI_APP_ID }}
           private-key: ${{ secrets.LUCOS_CI_PRIVATE_KEY }}
-      - name: Close the PR if it moves a base image to a pre-release version
+      - name: Close the PR if it moves an image to a pre-release version
         id: prerelease
         run: |
           set -uo pipefail
@@ -110,13 +110,17 @@ jobs:
           FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[]') || fail "could not read the PR's changes"
           EXPECTED=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files') || fail "could not read the PR's file count"
           [ "$(jq -s 'length' <<<"$FILES")" = "$EXPECTED" ] || fail "listed files do not match the PR's file count of ${EXPECTED}"
-          # GitHub omits the patch for very large files; a Dockerfile must never go unread.
-          UNREAD=$(jq -r 'select((.filename | test("dockerfile|containerfile"; "i")) and .changes > 0 and .patch == null) | .filename' <<<"$FILES") || fail "could not parse the PR's changes"
+          # GitHub omits the patch for very large files; a Dockerfile or compose file must never go unread.
+          UNREAD=$(jq -r 'select((.filename | test("dockerfile|containerfile|compose[^/]*\\.ya?ml$"; "i")) and .changes > 0 and .patch == null) | .filename' <<<"$FILES") || fail "could not parse the PR's changes"
           [ -z "$UNREAD" ] || fail "could not read the changes to ${UNREAD}"
           ADDED=$(jq -r '.patch // empty' <<<"$FILES") || fail "could not parse the PR's changes"
 
           # The image each added FROM line names, without flags, digest or stage name.
           IMAGES=$(sed -nE 's/^\+FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]@]+).*/\2/Ip' <<<"$ADDED") || fail "could not parse the PR's changes"
+          # image: lines count only in compose files.
+          COMPOSE=$(jq -r 'select(.filename | test("compose[^/]*\\.ya?ml$"; "i")) | .patch // empty' <<<"$FILES") || fail "could not parse the PR's changes"
+          SERVICE_IMAGES=$(sed -nE "s/^\+[[:space:]]+image:[[:space:]]+[\"']?([^[:space:]\"'@#]+).*/\1/p" <<<"$COMPOSE") || fail "could not parse the PR's changes"
+          IMAGES+=$'\n'$SERVICE_IMAGES
           RC=0
           MATCH=$(grep -iE ':v?[0-9][0-9._]*[-.]?(a|b|rc|ea|alpha|beta)([-.]?[0-9]|-|$)' <<<"$IMAGES") || RC=$?
           case $RC in
@@ -128,7 +132,7 @@ jobs:
           echo "::warning::Closing ${PR_URL}, which offers a pre-release version: ${MATCH}"
           # Auto-merge may have been armed by an earlier run, so turn it off first.
           gh pr merge --disable-auto "$PR_URL" || true
-          gh pr close "$PR_URL" --comment "Closing because this moves a base image to a pre-release version, which we don't deploy. See https://github.com/lucas42/lucos/issues/345" || fail "it offers a pre-release version, but closing it failed"
+          gh pr close "$PR_URL" --comment "Closing because this moves an image to a pre-release version, which we don't deploy. See https://github.com/lucas42/lucos/issues/345" || fail "it offers a pre-release version, but closing it failed"
           echo "found=true" >> "$GITHUB_OUTPUT"
         env:
           REPO: ${{ github.repository }}
