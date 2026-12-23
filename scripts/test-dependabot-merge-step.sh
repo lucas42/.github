@@ -99,6 +99,7 @@ run_case "the merge state can't be read: fails"          ""      1 MERGE_STATE='
 run_case "'unstable status' when arming: merges next"    "arm merge"   0 MERGE_STATE=BLOCKED$'\n'UNSTABLE "ARM=$UNSTABLE_ERR"
 run_case "'unstable status', but a check failed: fails"  "arm"         1 MERGE_STATE=BLOCKED$'\n'UNSTABLE "ARM=$UNSTABLE_ERR" CHECKS='[]'
 run_case "'Base branch was modified': merges next"       "merge merge" 0 "MERGE=$BASE_ERR"$'\n'merged
+run_case "merged by another run while arming: succeeds"  "arm"         0 MERGE_STATE=UNKNOWN VIEW='{"headRefOid":"aaa","state":"OPEN"}'$'\n''{"headRefOid":"aaa","state":"MERGED"}' ARM='!gh: Pull request Pull request is already merged'
 run_case "auto-merge turned off: fails, never merges"    "arm"         1 MERGE_STATE=BLOCKED$'\n'UNSTABLE ARM='!gh: Auto merge is not allowed for this repository'
 run_case "any other merge error: fails"                  "merge"       1 MERGE='!GraphQL: Head branch was modified (mergePullRequest)'
 run_case "attempts run out arming: fails"                "arm arm arm arm arm"           1 MERGE_STATE=BLOCKED "ARM=$UNSTABLE_ERR"
