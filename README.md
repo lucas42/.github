@@ -26,9 +26,20 @@ This repo uses semantic versioning tags (e.g. `v1.0.0`, `v1.1.0`). A new tag is 
 
 ### Smoke test gate
 
-The `release.yml` workflow only tags a commit if the smoke test suite passes. This ensures callers are never automatically updated to a broken version.
+The `release.yml` workflow only tags a commit if the smoke test suite passes, so callers aren't automatically updated to a version that fails these tests.
 
-The smoke test suite covers both `reusable-dependabot-auto-merge` and `reusable-code-reviewer-auto-merge`. Changes to `reusable-convention-check` are tagged without end-to-end smoke coverage.
+There are two kinds of test:
+
+- **Offline script tests** run the merge steps and the provenance guard from the commit being tested, against a fake `gh`.
+- **End-to-end tests** open real PRs in [lucas42/.github-test](https://github.com/lucas42/.github-test), which calls the reusable workflows at `@main`. After a merge here, they run the new version before it's tagged.
+
+| Workflow | Tested end to end | Not tested end to end |
+|---|---|---|
+| `reusable-code-reviewer-auto-merge` | An approved PR is merged directly | Turning on auto-merge to wait for required checks (offline tests only) |
+| `reusable-dependabot-auto-merge` | It starts and skips a PR that isn't from Dependabot, and fails to start without its secrets | Merging or closing a Dependabot PR, or turning off auto-merge (offline tests only) |
+| `reusable-convention-check` | Nothing | Everything (no offline tests either) |
+
+On a PR here, the end-to-end tests run the version on `main`, not the PR's. A broken workflow can still be merged, but it won't be tagged if these tests catch it.
 
 ### Pinning callers
 

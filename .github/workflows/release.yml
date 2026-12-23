@@ -3,11 +3,7 @@ name: Tag release
 # Trigger whenever the smoke test suite completes on main.
 # We only tag if the smoke tests passed — this is the gate from issue #38.
 #
-# Known limitation: the smoke test suite currently only covers
-# reusable-dependabot-auto-merge. Changes to reusable-code-reviewer-auto-merge
-# or reusable-convention-check are tagged without end-to-end smoke coverage.
-# This is a known gap, tracked in #38, and is considered acceptable — partial
-# gating is better than no gating.
+# What the smoke tests do and don't cover is in the README, under "Smoke test gate".
 on:
   workflow_run:
     workflows: ["Smoke tests"]

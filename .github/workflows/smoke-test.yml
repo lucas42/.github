@@ -507,6 +507,18 @@ jobs:
             exit 1
           fi
 
+      - name: Assert the test PR was merged
+        env:
+          GH_TOKEN: ${{ steps.developer-token.outputs.token }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pr_number }}
+        run: |
+          MERGED=$(gh api "repos/lucas42/.github-test/pulls/${PR_NUMBER}" --jq '.merged')
+          if [ "${MERGED}" != "true" ]; then
+            echo "FAIL: the test PR was not merged"
+            exit 1
+          fi
+          echo "PASS: the test PR was merged"
+
       - name: Clean up test PR and branch
         if: always()
         env:
